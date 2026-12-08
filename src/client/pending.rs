@@ -32,6 +32,16 @@ use super::Client;
 pub struct AutoSigning;
 pub struct ManualSigning;
 
+/// Controls how a pending transaction accounts for the contract owner's Energy.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum OriginEnergyPolicy {
+    /// Include the contract owner's currently available contribution.
+    #[default]
+    UseAvailable,
+    /// Require the sender to cover the full estimated Energy of a VM call.
+    Ignore,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ActivationFeeCheck {
     pub address: TronAddress,
@@ -66,6 +76,8 @@ pub struct PendingTransaction<'a, P, S, M = AutoSigning> {
 
     pub(super) can_spend_trx_for_fee: bool,
 
+    origin_energy_policy: OriginEnergyPolicy,
+
     /// Cache energy in this PendingTransaction lifecycle
     pub(super) cached_energy: Arc<Mutex<Option<i64>>>,
 }
@@ -93,6 +105,7 @@ where
             base_trx_required,
             activation_checks,
             can_spend_trx_for_fee,
+            origin_energy_policy: OriginEnergyPolicy::default(),
             cached_energy: Arc::new(Mutex::new(None)),
         };
 
@@ -100,6 +113,19 @@ where
         pending_transaction.refresh_txid().await?;
         Ok(pending_transaction)
     }
+
+    /// Apply a local policy to resource estimates and pre-broadcast validation.
+    ///
+    /// The policy leaves the transaction bytes and signatures intact.
+    /// Apply it again after deserializing a pending transaction.
+    pub fn with_origin_energy_policy(
+        mut self,
+        policy: OriginEnergyPolicy,
+    ) -> Self {
+        self.origin_energy_policy = policy;
+        self
+    }
+
     async fn refresh_txid(&mut self) -> Result<()> {
         if !self.transaction.signature.is_empty() {
             return Err(Error::PreconditionFailed(
@@ -251,9 +277,19 @@ where
 
         let bandwidth = self.estimate_bandwidth_with_permission(&permission)?;
 
+        let energy_without_origin = self.origin_energy_policy
+            == OriginEnergyPolicy::Ignore
+            && self.is_vm_call();
+        let estimate_energy = async {
+            if energy_without_origin {
+                Ok(self.estimate_energy().await)
+            } else {
+                self.estimate_energy_cached().await
+            }
+        };
         let (resources, energy, required_trx) = tokio::try_join!(
             self.client.provider.get_account_resources(self.owner),
-            self.estimate_energy_cached(),
+            estimate_energy,
             self.required_trx(),
         )?;
 
@@ -266,7 +302,24 @@ where
                     "energy estimation failed for contract call".into(),
                 )
             })?;
-            self.caller_energy_share(total).await
+            if energy_without_origin {
+                let energy_price = self.client.energy_price().await?.to_sun();
+                if energy_price <= 0 {
+                    return Err(Error::InvalidResponse(format!(
+                        "expected positive Energy price, got {energy_price} sun"
+                    )));
+                }
+                let fee_limit = self.transaction.raw.fee_limit.to_sun();
+                let energy_limit = fee_limit / energy_price;
+                if energy_limit < total {
+                    return Err(Error::PreconditionFailed(format!(
+                        "fee_limit of {fee_limit} sun permits {energy_limit} Energy, but the call requires {total} Energy without the contract owner's contribution"
+                    )));
+                }
+                total
+            } else {
+                self.caller_energy_share(total).await
+            }
         };
 
         let required = Resource {
@@ -817,6 +870,7 @@ where
             base_trx_required,
             activation_checks,
             can_spend_trx_for_fee,
+            origin_energy_policy: OriginEnergyPolicy::default(),
             cached_energy: Arc::new(Mutex::new(None)),
         })
     }
@@ -898,3 +952,6 @@ where
 
     Err(Error::TransactionTimeout.into())
 }
+
+#[cfg(test)]
+mod tests;

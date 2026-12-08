@@ -152,6 +152,20 @@ The estimate accounts for staked and free bandwidth, the contract's
 `consume_user_resource_percent` / origin energy limit, and the 1 TRX fee for
 activating a new address on TRX transfers.
 
+To require the sender to cover a contract call's full Energy estimate, set
+the policy before estimating and keep it through broadcast.
+
+```rust
+use tronic::client::pending::OriginEnergyPolicy;
+
+let ptx = ptx.with_origin_energy_policy(OriginEnergyPolicy::Ignore);
+let state = ptx.estimate_transaction().await?;
+```
+
+`Ignore` uses a fresh simulation and checks the signed `fee_limit` on each
+resource check. TRON can still apply the owner's contribution at execution.
+Reapply the policy after deserializing a pending transaction.
+
 ## Staking and resources
 
 ```rust
