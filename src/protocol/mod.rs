@@ -16,6 +16,7 @@ use crate::{
 mod protocol;
 
 pub mod contracts_conversions;
+pub(crate) mod block_wire;
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ProtoConvError {

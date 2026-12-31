@@ -15,8 +15,8 @@ use crate::domain::trx::{self, Trx};
 use crate::domain::{self, Hash32};
 use crate::error::Error;
 use crate::protocol;
+use crate::protocol::block_wire::BlockWire;
 use crate::protocol::wallet_client::WalletClient;
-use crate::protocol::wallet_solidity_client::WalletSolidityClient;
 use crate::provider::TxInfoConvError;
 use crate::provider::grpc::middleware::auth_channel;
 
@@ -159,6 +159,26 @@ impl GrpcProvider {
     }
     fn wallet_client(&self) -> WalletClient<middleware::AuthChannel> {
         WalletClient::new(self.channel.clone())
+    }
+    async fn read_block_wire<M>(
+        channel: middleware::AuthChannel,
+        path: &'static str,
+        request: M,
+    ) -> std::result::Result<tonic::Response<BlockWire>, tonic::Status>
+    where
+        M: prost::Message + Default + 'static,
+    {
+        let mut client = tonic::client::Grpc::new(channel);
+        client.ready().await.map_err(|error| {
+            tonic::Status::unknown(format!("Service was not ready: {error}"))
+        })?;
+        client
+            .unary(
+                tonic::Request::new(request),
+                http::uri::PathAndQuery::from_static(path),
+                tonic_prost::ProstCodec::default(),
+            )
+            .await
     }
     fn return_to_result(ret: Option<protocol::Return>) -> Result<()> {
         if let Some(protocol::Return {
@@ -453,11 +473,11 @@ impl crate::provider::TronProvider for GrpcProvider {
     async fn get_now_block(&self) -> Result<domain::block::BlockExtention> {
         let now_block = self
             .retry_grpc("get_now_block", || {
-                let mut node = self.wallet_client();
-
-                async move {
-                    node.get_now_block2(protocol::EmptyMessage::default()).await
-                }
+                Self::read_block_wire(
+                    self.channel.clone(),
+                    "/protocol.Wallet/GetNowBlock2",
+                    protocol::EmptyMessage::default(),
+                )
             })
             .await?
             .into_inner();
@@ -471,14 +491,11 @@ impl crate::provider::TronProvider for GrpcProvider {
     ) -> Result<domain::block::BlockExtention> {
         let block = self
             .retry_grpc("get_block_by_number", || {
-                let mut node = self.wallet_client();
-
-                async move {
-                    node.get_block_by_num2(protocol::NumberMessage {
-                        num: block_num,
-                    })
-                    .await
-                }
+                Self::read_block_wire(
+                    self.channel.clone(),
+                    "/protocol.Wallet/GetBlockByNum2",
+                    protocol::NumberMessage { num: block_num },
+                )
             })
             .await?
             .into_inner();
@@ -526,11 +543,11 @@ impl crate::provider::TronProvider for GrpcProvider {
         if let Some(solidity) = self.solidity_channel.clone() {
             let block = self
                 .retry_grpc("get_solid_block_number", || {
-                    let mut node = WalletSolidityClient::new(solidity.clone());
-                    async move {
-                        node.get_now_block2(protocol::EmptyMessage::default())
-                            .await
-                    }
+                    Self::read_block_wire(
+                        solidity.clone(),
+                        "/protocol.WalletSolidity/GetNowBlock2",
+                        protocol::EmptyMessage::default(),
+                    )
                 })
                 .await?
                 .into_inner();

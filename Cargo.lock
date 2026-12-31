@@ -3366,7 +3366,7 @@ dependencies = [
 
 [[package]]
 name = "tronic"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "alloy-primitives",
  "alloy-sol-macro",

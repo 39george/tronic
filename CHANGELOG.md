@@ -1,5 +1,12 @@
 # Changelog
 
+## [v0.8.3] - 2026-12-31
+
+### Bug Fixes
+
+- Decode block transactions independently so an unreadable transaction does not prevent the rest of the block from being read.
+- Ignore fields encoded with an unexpected protobuf wire type when decoding block transactions. Derive transaction IDs from the original raw bytes.
+
 ## [v0.8.2] - 2026-12-08
 
 
